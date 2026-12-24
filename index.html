@@ -1205,6 +1205,31 @@ async function matchByMeaning(data) {
     } catch (e) { }
   }
 }
+// مفيش موضوع صفر: أي موضوع من غير سؤال ياخد أقرب سؤال من موضوع فيه أكتر من سؤال
+async function coverTopics(data) {
+  data.weakTs = [];
+  const qs = data.questions || [];
+  const count = t => qs.filter(q => q.topic === t).length;
+  const empty = S.topics.map((t, i) => i).filter(i => !count(i));
+  if (!empty.length) return;
+  let ans = {};
+  if (cap.sample) {
+    try {
+      const len = Math.max(40, Math.floor(18000 / Math.max(qs.length, 1)));
+      const prompt = 'These course topics have no exam question. For EACH one, rank the 5 questions whose overall meaning is closest to it (read whole sentences and whole terms, not single words). Reply with JSON only: {"<topic number>":["<question no>"]}\n\nTOPICS:\n' + empty.map(i => (i + 1) + ') ' + S.topics[i].name).join('\n') + '\n\nQUESTIONS:\n' + qs.map(q => q.no + ') ' + String(q.text || '').replace(/\s+/g, ' ').slice(0, len)).join('\n');
+      const { text } = await cap.sample(prompt, { cache: false });
+      ans = JSON.parse(String(text).match(/\{[\s\S]*\}/)[0]) || {};
+    } catch (e) { ans = {}; }
+  }
+  empty.forEach(t => {
+    const free = q => q && (q.autoT || q.topic == null) && (q.topic == null || count(q.topic) > 1);
+    const ranked = [].concat(ans[t + 1] || []).map(n => qs.find(q => String(q.no) === String(n)));
+    const q = ranked.find(free) || qs.filter(free).sort((a, b) => (b.topic == null ? 1e9 : count(b.topic)) - (a.topic == null ? 1e9 : count(a.topic)))[0];
+    if (!q) return;
+    q.topic = t; q.autoT = true;
+    data.weakTs.push({ t: t, q: q.no });
+  });
+}
 // تغطية كل النواتج: أي ناتج من غير سؤال بيتربط بأنسب سؤال، والربط الضعيف بيتعلّم عليه للمراجعة
 async function coverAll(data) {
   data.weakKs = [];
@@ -1247,7 +1272,7 @@ function linkMsg(qs, r) {
 async function relink(ex) {
   const data = ensureExam(ex.key);
   if (cap.sample && data.text) { return importExam(ex, data.text); }
-  const r = autoLink(ex, data.questions); await matchByMeaning(data); await coverAll(data); ui.msgs['ex' + ex.key] = linkMsg(data.questions, r); touch(); render();
+  const r = autoLink(ex, data.questions); await matchByMeaning(data); await coverTopics(data); await coverAll(data); ui.msgs['ex' + ex.key] = linkMsg(data.questions, r); touch(); render();
 }
 const sampleErr = e => {
   const c = e && e.code;
@@ -1353,7 +1378,7 @@ async function importExam(ex, text) {
   if (ui.ftype) qs.forEach(q => { q.type = ui.ftype; });
   qs.forEach(q => { if (q.topic != null) q.autoT = true; if (q.ks && q.ks.length) q.autoK = true; });
   applyQuestions(ex, qs, data.questions);
-  const r = autoLink(ex, data.questions); await matchByMeaning(data); await coverAll(data);
+  const r = autoLink(ex, data.questions); await matchByMeaning(data); await coverTopics(data); await coverAll(data);
   ui.busy = ''; ui.msgs[key] = (qs.length && cap.sample && aiOk ? via + ' ' : '') + linkMsg(data.questions, r) + extra; touch(); render();
 }
 
@@ -1606,7 +1631,7 @@ function quickView() {
     qs.length && !noT.length && !errs.length ? h('div', { class: 'note ok', style: 'margin-top:12px' }, L(`كل الأسئلة اتربطت. ${auto ? auto + ' منها ربط تلقائي، ' : ''}راجعيهم لو حابة قبل التحميل.`, `All questions are linked.${auto ? ' ' + auto + ' were linked automatically; ' : ' '}review them if you like before downloading.`)) : null,
     qs.length ? h('details', { style: 'margin-top:12px' }, h('summary', { style: 'cursor:pointer;font-weight:600' }, L('راجعي كل الأسئلة وموضوعاتها', 'Review all questions and their topics')),
       h('div', { class: 'sub', style: 'margin:8px 0' }, L('عدد الأسئلة لكل موضوع: ', 'Questions per topic: ') + cnt.map((n, i) => `${i + 1}:${n}`).join('  ')), qs.slice().sort((a, b) => E.cmpNo(a.no, b.no)).map(qrow)) : null,
-    c.ks.length && qs.length ? (() => { const cc = c.ks.map(k => [k.code, qs.filter(q => (q.ks || []).includes(k.code)).length]); const z = cc.filter(x => !x[1]); return h('details', { style: 'margin-top:12px', open: z.length ? true : null }, h('summary', { style: 'cursor:pointer;font-weight:600' }, L('تغطية نواتج التعلم بالأسئلة', 'Outcome coverage by questions') + (z.length ? ' ⚠ ' + z.length : ' ✓')), h('div', { class: 'chips', style: 'margin-top:8px', dir: 'ltr' }, cc.map(([k, n]) => h('span', { class: 'chip', style: n ? '' : 'background:var(--err-bg)' }, `${k}: ${n}`))), (() => { const w = Object.values(S.exams || {}).flatMap(e => (e.weakKs || []).filter(x => (e.questions || []).some(q => q.no === x.q && (q.ks || []).includes(x.k)))); return w.length ? h('div', { class: 'note warn', style: 'margin-top:8px' }, L('ربط ضعيف لازم تراجعيه (ناتج ← سؤال): ', 'Weak links to review (outcome → question): ') + w.map(x => x.k + ' → ' + x.q).join('، ')) : null; })(), z.length ? h('div', { class: 'note warn', style: 'margin-top:8px' }, L('نواتج من غير أي سؤال بيقيسها: ' + z.map(x => x[0]).join('، ') + '. افتحي «راجعي كل الأسئلة» وعدّلي لو في سؤال بيقيسها فعلاً. لو مفيش، فده فرق حقيقي في الامتحان.', 'Outcomes no question measures: ' + z.map(x => x[0]).join(', ') + '.')) : null); })() : null,
+    c.ks.length && qs.length ? (() => { const cc = c.ks.map(k => [k.code, qs.filter(q => (q.ks || []).includes(k.code)).length]); const z = cc.filter(x => !x[1]); return h('details', { style: 'margin-top:12px', open: z.length ? true : null }, h('summary', { style: 'cursor:pointer;font-weight:600' }, L('تغطية نواتج التعلم بالأسئلة', 'Outcome coverage by questions') + (z.length ? ' ⚠ ' + z.length : ' ✓')), h('div', { class: 'chips', style: 'margin-top:8px', dir: 'ltr' }, cc.map(([k, n]) => h('span', { class: 'chip', style: n ? '' : 'background:var(--err-bg)' }, `${k}: ${n}`))), (() => { const w = Object.values(S.exams || {}).flatMap(e => (e.weakTs || [])); return w.length ? h('div', { class: 'note warn', style: 'margin-top:8px' }, L('موضوعات اتسكّن لها أقرب سؤال، راجعيها (سؤال ← موضوع): ', 'Topics given the closest question, please review (question → topic): ') + w.map(x => x.q + ' → ' + (x.t + 1)).join('، ')) : null; })(), (() => { const w = Object.values(S.exams || {}).flatMap(e => (e.weakKs || []).filter(x => (e.questions || []).some(q => q.no === x.q && (q.ks || []).includes(x.k)))); return w.length ? h('div', { class: 'note warn', style: 'margin-top:8px' }, L('ربط ضعيف لازم تراجعيه (ناتج ← سؤال): ', 'Weak links to review (outcome → question): ') + w.map(x => x.k + ' → ' + x.q).join('، ')) : null; })(), z.length ? h('div', { class: 'note warn', style: 'margin-top:8px' }, L('نواتج من غير أي سؤال بيقيسها: ' + z.map(x => x[0]).join('، ') + '. افتحي «راجعي كل الأسئلة» وعدّلي لو في سؤال بيقيسها فعلاً. لو مفيش، فده فرق حقيقي في الامتحان.', 'Outcomes no question measures: ' + z.map(x => x[0]).join(', ') + '.')) : null); })() : null,
     h('h3', { style: 'margin-top:20px' }, L('معاينة الجدول', 'Table preview')), preview(c),
     h('div', { class: 'row', style: 'margin-top:18px' }, dl, resetBtn), dmsg);
   return wrap;

@@ -1184,9 +1184,11 @@ async function matchByMeaning(data) {
   if (!cap.sample) return;
   const domOk = c => !Array.isArray(S.domains) || S.domains.includes(parseInt(String(c), 10));
   const ks = S.ks.filter(k => domOk(k.code));
-  const qs = (data.questions || []).filter(q => q.text && (q.autoK || !(q.ks || []).length));
+  const freeK = q => q.autoK || !(q.ks || []).length, freeT = q => q.autoT || q.topic == null;
+  const qs = (data.questions || []).filter(q => q.text && (freeK(q) || freeT(q)));
   if (!ks.length || !qs.length) return;
-  const head = 'You are an assessment expert building an exam blueprint. Read each question fully (stem, options) and each learning outcome fully. This written exam measures KNOWLEDGE only. Link a question to an outcome if answering it correctly shows the student has the knowledge that outcome is built on, even when the outcome verb is a skill (apply, demonstrate, practice, develop): judge by the concept, not the verb. Shared words alone are not a match. Usually 1 outcome per question, at most 2. Use an empty list if none truly fits. Exam and outcomes may be in Arabic or English. Reply with JSON only: {"<question no>":["<outcome code>"]}\n\nOUTCOMES:\n'
+  const head = 'You are an assessment expert building an exam blueprint. Read each question fully (stem, options) and each learning outcome fully. This written exam measures KNOWLEDGE only. Link a question to an outcome if answering it correctly shows the student has the knowledge that outcome is built on, even when the outcome verb is a skill (apply, demonstrate, practice, develop): judge by the concept, not the verb. Shared words alone are not a match. Usually 1 outcome per question, at most 2. Use an empty list if none truly fits. Exam and outcomes may be in Arabic or English. Also choose the ONE course topic each question belongs to, from its overall meaning. Read terms as whole phrases, never word by word: \"feedback\" (التغذية الراجعة) is a communication element, not nutrition; role play, simulation and case study are training methods, not body language or coach tools. Reply with JSON only: {"<question no>":{"t":<topic number>,"ks":["<outcome code>"]}}\n\nTOPICS:\n'
+    + S.topics.map((t, n) => (n + 1) + ') ' + t.name).join('\n').slice(0, 2500) + '\n\nOUTCOMES:\n'
     + ks.map(k => k.code + ' ' + (k.desc || '')).join('\n').slice(0, 9000) + '\n\nQUESTIONS:\n';
   for (let i = 0; i < qs.length; i += 15) {
     const part = qs.slice(i, i + 15);
@@ -1195,8 +1197,10 @@ async function matchByMeaning(data) {
       const { text } = await cap.sample(head + body, { cache: false });
       const ans = JSON.parse(String(text).match(/\{[\s\S]*\}/)[0]);
       part.forEach(q => {
-        if (!Array.isArray(ans[q.no])) return;
-        q.ks = ans[q.no].filter(c => ks.some(k => k.code === c)).slice(0, 2); q.autoK = true;
+        const r = ans[q.no]; if (!r) return;
+        if (freeT(q) && S.topics[r.t - 1]) { q.topic = r.t - 1; q.autoT = true; }
+        if (!freeK(q) || !Array.isArray(r.ks)) return;
+        q.ks = r.ks.filter(c => ks.some(k => k.code === c)).slice(0, 2); q.autoK = true;
       });
     } catch (e) { }
   }
